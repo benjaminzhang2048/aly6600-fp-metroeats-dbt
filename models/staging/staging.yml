@@ -1,0 +1,85 @@
+version: 2
+
+sources:
+  - name: metroeats_raw
+    description: "Raw MetroEats operational tables stored in BigQuery dataset aly6600_2."
+    database: parabolic-eon-481321-m3
+    schema: aly6600_2
+    tables:
+      - name: fp_customers
+        description: "Raw customer master extract (200 rows)."
+      - name: fp_restaurants
+        description: "Raw restaurant master extract (42 rows, including two duplicate listings with 0 orders)."
+      - name: fp_menu_items
+        description: "Raw menu item catalog (150 rows)."
+      - name: fp_drivers
+        description: "Raw delivery driver roster (30 rows)."
+      - name: fp_orders
+        description: "Denormalized order line extract (5,011 rows across 2,600 orders)."
+
+models:
+  - name: stg_customers
+    description: "Cleaned 1-to-1 staging view for fp_customers with zero-padded 5-digit ZIP codes."
+    columns:
+      - name: customer_id
+        description: >
+          Natural primary key for customers. Must be unique and non-null so the Type 2
+          snapshot and downstream customer joins do not create duplicate active rows.
+        data_tests:
+          - unique
+          - not_null
+
+  - name: stg_restaurants
+    description: "Cleaned staging view for fp_restaurants; standardizes cuisine casing and flags duplicate restaurant names."
+    columns:
+      - name: restaurant_id
+        description: "Natural primary key for restaurant listings."
+        data_tests:
+          - unique
+          - not_null
+
+  - name: stg_menu_items
+    description: "Cleaned staging view for fp_menu_items with standardized item categories."
+    columns:
+      - name: item_id
+        description: "Natural primary key for menu items."
+        data_tests:
+          - unique
+          - not_null
+
+  - name: stg_drivers
+    description: "Cleaned staging view for fp_drivers."
+    columns:
+      - name: driver_id
+        description: "Natural primary key for delivery drivers."
+        data_tests:
+          - unique
+          - not_null
+
+  - name: stg_orders
+    description: >
+      Cleaned order-line staging view for fp_orders. Standardizes order_status and
+      payment_method casing, keeps missing discount/tip as NULL, flags quantity=99
+      outliers, and derives deterministic line_no within each order_id.
+    columns:
+      - name: order_id
+        description: "Order identifier; must never be null or every line loses its order grouping."
+        data_tests:
+          - not_null
+      - name: order_status
+        description: >
+          Lowercased order status. Raw fp_orders uses five casing variants
+          (delivered, Delivered, DELIVERED, cancelled, Cancelled); uncleaned casing
+          would exclude valid orders from delivered revenue and cancellation metrics.
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['delivered', 'cancelled']
+      - name: payment_method
+        description: >
+          Lowercased payment method. Raw fp_orders mixes card/Card and paypal/PayPal;
+          uncleaned values would split payment share totals in downstream BI slices.
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['card', 'paypal', 'apple_pay']

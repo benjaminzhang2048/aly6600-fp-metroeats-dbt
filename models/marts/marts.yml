@@ -1,0 +1,194 @@
+version: 2
+
+models:
+  - name: dim_customer
+    description: >
+      SCD Type 2 customer dimension materialized as a BigQuery table. Includes
+      master customer city/state/zip attributes, loyalty_tier, and Type 2
+      effective_date, expiration_date, and is_current columns.
+    columns:
+      - name: customer_key
+        description: >
+          Surrogate key for each customer version row in dim_customer. Must be unique
+          and non-null because fct_order_lines joins on customer_key; duplicate keys
+          would create fan-out and double-count gross_line_total by city and loyalty tier.
+        data_tests:
+          - unique
+          - not_null
+      - name: loyalty_tier
+        description: >
+          Customer membership tier tracked under SCD Type 2. Restricting values to
+          Bronze, Silver, and Gold stops misspelled or blank tier labels from creating
+          extra segments or false Type 2 versions in snap_customers.
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['Bronze', 'Silver', 'Gold']
+
+  - name: dim_restaurant
+    description: >
+      Restaurant dimension table carrying cuisine, location, commission rate,
+      active status, and duplicate listing flag.
+    columns:
+      - name: restaurant_key
+        description: >
+          Surrogate key for dim_restaurant. Duplicate keys would multiply every
+          order line when joining fct_order_lines to dim_restaurant for cuisine revenue.
+        data_tests:
+          - unique
+          - not_null
+      - name: cuisine
+        description: >
+          Standardized cuisine label. Raw fp_restaurants has lowercase 'sushi' on row 42;
+          if staging cleanup breaks, sushi orders split across 'Sushi' and 'sushi'.
+        data_tests:
+          - not_null
+
+  - name: dim_item
+    description: >
+      Menu item dimension table with standardized item_category, catalog base_price,
+      and derived price_tier. Kept flat without snowflaking to dim_restaurant.
+    columns:
+      - name: item_key
+        description: >
+          Surrogate key for dim_item. Must be unique and non-null so joining
+          fct_order_lines to dim_item never duplicates order line revenue.
+        data_tests:
+          - unique
+          - not_null
+      - name: item_category
+        description: >
+          Standardized item category. Raw fp_orders contains 15 casing variants
+          such as Entree/entree/ENTREE; uncleaned categories fragment category sales rankings.
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['Appetizer', 'Dessert', 'Drink', 'Entree', 'Side']
+
+  - name: dim_driver
+    description: "Delivery driver dimension table with vehicle type, region, hire date, and status."
+    columns:
+      - name: driver_key
+        description: >
+          Surrogate key for dim_driver. Must be unique and non-null so driver
+          delivery summaries do not drop or duplicate order lines.
+        data_tests:
+          - unique
+          - not_null
+      - name: driver_status
+        description: >
+          Current fleet status. Unexpected status values would distort active vs
+          inactive driver counts in operational reports.
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['Active', 'Inactive']
+
+  - name: dim_date
+    description: >
+      Calendar date dimension generated from the observed order date range, with
+      is_partial_month flagging February 2025 (data ends February 4, 2025).
+    columns:
+      - name: date_key
+        description: >
+          YYYYMMDD primary key for dim_date. Duplicates would multiply daily and
+          monthly sales totals in time-series queries on fct_order_lines.
+        data_tests:
+          - unique
+          - not_null
+
+  - name: fct_order_lines
+    description: >
+      Central fact table at one row per order line item (5,011 rows across 2,600 orders).
+      Retains order_id, line_no, order_status, and payment_method as degenerate
+      dimensions. Note: discount_amount and order_tip intentionally do NOT carry
+      not_null tests because raw fp_orders leaves discount blank on 782 lines and
+      tip blank on 898 lines (460 orders); per Milestone 1 Observation 1, missing
+      values remain NULL rather than being imputed as zero.
+    columns:
+      - name: order_line_key
+        description: >
+          Primary key for fct_order_lines at (order_id, line_no) grain. Must be
+          unique and non-null because order_id alone repeats across 5,011 lines and
+          duplicate line keys would inflate gross_line_total and net_line_total.
+        data_tests:
+          - unique
+          - not_null
+      - name: order_id
+        description: "Degenerate order identifier needed to roll lines up to order grain."
+        data_tests:
+          - not_null
+      - name: customer_key
+        description: >
+          Foreign key to dim_customer. Null or unmatched keys cause BI inner joins
+          to silently drop orders from customer city and loyalty tier totals.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_customer')
+                field: customer_key
+      - name: restaurant_key
+        description: >
+          Foreign key to dim_restaurant. Guards against orphaned restaurant IDs that
+          would drop orders from cuisine and restaurant cancellation reports.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_restaurant')
+                field: restaurant_key
+      - name: item_key
+        description: >
+          Foreign key to dim_item. Prevents orphaned menu item lines from disappearing
+          in item category and price-tier aggregations.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_item')
+                field: item_key
+      - name: driver_key
+        description: >
+          Foreign key to dim_driver. Prevents delivery lines from dropping when
+          analyzing driver region or vehicle performance.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_driver')
+                field: driver_key
+      - name: date_key
+        description: >
+          Foreign key to dim_date. Missing date keys would exclude order lines
+          from monthly trend and running-total window queries.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_date')
+                field: date_key
+      - name: order_status
+        description: >
+          Normalized order status degenerate dimension. Raw fp_orders contains five
+          casing variants; uncleaned values break WHERE order_status = 'delivered' filters.
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['delivered', 'cancelled']
+      - name: payment_method
+        description: >
+          Normalized payment method degenerate dimension. Uncleaned card/Card or
+          paypal/PayPal spellings would split payment mix reporting.
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['card', 'paypal', 'apple_pay']
+      - name: gross_line_total
+        description: "Gross item line amount (unit_price * quantity); must be present on every row."
+        data_tests:
+          - not_null
+      - name: quantity
+        description: "Line item quantity; must be present on every row."
+        data_tests:
+          - not_null

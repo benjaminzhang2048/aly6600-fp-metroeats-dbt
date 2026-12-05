@@ -1,0 +1,27 @@
+version: 2
+
+models:
+  - name: int_order_lines_reconciled
+    description: >
+      Reshapes cleaned order lines by assigning deterministic surrogate keys,
+      deriving date_key and net_line_total, flagging the first line of each order
+      for order-level tip rollups, and recording whether the raw export row had a
+      customer city mismatch against stg_customers.
+    columns:
+      - name: order_line_key
+        description: "Deterministic surrogate key at (order_id, line_no) grain."
+        data_tests:
+          - unique
+          - not_null
+
+  - name: int_date_spine
+    description: >
+      Daily calendar spine generated from the observed order date range, including
+      is_partial_month so incomplete trailing months (such as February 2025 ending
+      on February 4) can be filtered cleanly in trend queries.
+    columns:
+      - name: date_key
+        description: "YYYYMMDD integer key."
+        data_tests:
+          - unique
+          - not_null
