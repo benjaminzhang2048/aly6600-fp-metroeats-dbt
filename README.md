@@ -4,6 +4,7 @@
 **Author:** Yi Zhang  
 **Warehouse:** Google BigQuery (`parabolic-eon-481321-m3.m3_metroeats`)  
 **Repository:** https://github.com/benjaminzhang2048/aly6600-fp-metroeats-dbt  
+**Recorded Presentation:** https://drive.google.com/file/d/1UfmwiuY-v6rcZyYs6-zGNiRbES_no9ya/view?usp=drive_link  
 
 ---
 
